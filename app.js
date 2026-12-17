@@ -1762,6 +1762,29 @@ async function renderCareCalendar() {
 }
 
 
+// 開きっぱなしで日付が変わったとき、「今日」のまま入っていた日付欄を新しい今日に送る。
+// （ホーム画面のアプリは何日も読み直されないので、翌朝つけた記録が前日に入っていた）
+// 自分で別の日を選んでいた欄はそのままにする。
+let _dateInputsToday = localDateStr();
+function rollDateInputsToToday() {
+  const today = localDateStr();
+  const prev = _dateInputsToday;
+  if (today === prev) return;
+  _dateInputsToday = today;
+  let quickChanged = false;
+  for (const id of ['quick-care-date', 'weight-add-date', 'med-start-date']) {
+    const el = document.getElementById(id);
+    if (el && el.value === prev) { el.value = today; if (id === 'quick-care-date') quickChanged = true; }
+  }
+  if (quickChanged && document.getElementById('screen-hospital-records')?.classList.contains('active')) {
+    onQuickCareDateChange().catch(() => {});
+  }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) rollDateInputsToToday(); });
+window.addEventListener('focus', rollDateInputsToToday);
+window.addEventListener('pageshow', rollDateInputsToToday);
+setInterval(rollDateInputsToToday, 60000);
+
 async function onQuickCareDateChange() {
   await renderQuickCares();
   await renderMedicineCareSection();
@@ -1919,8 +1942,13 @@ async function drawWeightGraph() {
   }
   
   // 各プロットポイントの座標マッピング
+  // 横軸は日付の間隔どおり（以前は記録の順番で等間隔に並べていたので、1年空いても隣と同じ幅だった）。
+  // 全部同じ日のときだけ順番で並べる
+  const dayNum = d => { const [y, m, dd] = String(d).split('-').map(Number); return Date.UTC(y, (m || 1) - 1, dd || 1) / 86400000; };
+  const d0 = dayNum(history[0].date), d1 = dayNum(history[history.length - 1].date);
+  const span = d1 - d0;
   const points = history.map((item, index) => {
-    const xRatio = index / (history.length - 1);
+    const xRatio = span > 0 ? (dayNum(item.date) - d0) / span : index / (history.length - 1);
     const yRatio = (item.weight - minY) / (maxY - minY);
     return {
       x: chartX + chartW * xRatio,
@@ -1951,35 +1979,55 @@ async function drawWeightGraph() {
     <path d="${pathD}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
   `;
   
+  // 下の日付（年つき）：左端・真ん中・右端。真ん中は記録の点ではなく期間のちょうど中間の日
+  const fmtDay = n => { const t = new Date(n * 86400000); return `${t.getUTCFullYear()}/${t.getUTCMonth() + 1}/${t.getUTCDate()}`; };
+  const labelY = chartY + chartH + 16;
+  const axisLabel = (x, text, anchor) => `
+        <text x="${x}" y="${labelY}" text-anchor="${anchor}" font-size="9" font-weight="700" fill="var(--text-light)">${text}</text>`;
+  elementsHtml += axisLabel(chartX, fmtDay(d0), 'start');
+  if (span > 0) {
+    if (span >= 2) elementsHtml += axisLabel(chartX + chartW / 2, fmtDay(d0 + Math.round(span / 2)), 'middle');
+    elementsHtml += axisLabel(chartX + chartW, fmtDay(d1), 'end');
+  }
+
   // プロットポイント（タップでツールチップ表示）
+  _graphPoints = points;
   points.forEach((pt, index) => {
-    const showLabel = index === 0 || index === points.length - 1 || index === Math.floor(points.length / 2);
-    const dObj = new Date(pt.date);
-    const dateLabel = `${dObj.getMonth() + 1}/${dObj.getDate()}`;
     
     // 見える点は小さいので、指で押しやすいよう透明な大きめの当たり判定を重ねる
     elementsHtml += `
       <circle cx="${pt.x}" cy="${pt.y}" r="16" fill="transparent" stroke="none"
-              onclick="showGraphTooltip(${pt.x}, ${pt.y}, '${pt.date}', ${pt.weight})" style="cursor:pointer;" />
+              onclick="onGraphPointTap(${index})" style="cursor:pointer;" />
       <circle cx="${pt.x}" cy="${pt.y}" r="4.5" fill="var(--white)" stroke="var(--accent)" stroke-width="2.5" 
-              onclick="showGraphTooltip(${pt.x}, ${pt.y}, '${pt.date}', ${pt.weight})" style="cursor:pointer;" />
+              onclick="onGraphPointTap(${index})" style="cursor:pointer;" />
     `;
-    
-    if (showLabel) {
-      elementsHtml += `
-        <text x="${pt.x}" y="${chartY + chartH + 16}" text-anchor="middle" font-size="9" font-weight="700" fill="var(--text-light)">${dateLabel}</text>
-      `;
-    }
   });
   
   svg.innerHTML = ticksHtml + elementsHtml;
 }
 
-function showGraphTooltip(x, y, dateStr, weight) {
+// 横軸を日付どおりにしたので、近い日の点は重なって1つずつは押せない。
+// 押した点の近く（左右12px以内）にある記録もまとめて吹き出しに出す（新しい順に最大4件）
+let _graphPoints = [];
+function onGraphPointTap(index) {
+  const pt = _graphPoints[index];
+  if (!pt) return;
+  const near = _graphPoints.filter(p => Math.abs(p.x - pt.x) <= 12)
+    .sort((a, b) => b.date.localeCompare(a.date));
+  showGraphTooltip(pt.x, pt.y, pt.date, pt.weight, near.length > 1 ? near : null);
+}
+
+function showGraphTooltip(x, y, dateStr, weight, group = null) {
   const tooltip = document.getElementById('graph-tooltip');
   if (!tooltip) return;
   
-  tooltip.innerHTML = `${formatDate(dateStr)}<br><strong>${weight.toFixed(2)} kg</strong>`;
+  if (group) {
+    const shown = group.slice(0, 4);
+    tooltip.innerHTML = shown.map(p => `${formatDate(p.date)}　<strong>${p.weight.toFixed(2)} kg</strong>`).join('<br>') +
+      (group.length > shown.length ? `<br>ほか${group.length - shown.length}件` : '');
+  } else {
+    tooltip.innerHTML = `${formatDate(dateStr)}<br><strong>${weight.toFixed(2)} kg</strong>`;
+  }
   tooltip.classList.remove('hidden');
   // 端の点だと吹き出しがグラフの外にはみ出して切れるので、グラフの内側に収まるようずらす。
   // 吹き出しは CSS で「中央揃え・点の上」に置いている（translate(-50%, -100%)・margin-top -6px）
