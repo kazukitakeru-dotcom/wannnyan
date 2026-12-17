@@ -1869,6 +1869,9 @@ async function drawWeightGraph() {
   const container = document.getElementById('weight-graph-container');
   const svg = document.getElementById('weight-svg');
   if (!container || !svg) return;
+
+  // 描き直すと点の位置が変わるので、出ているツールチップは閉じる
+  hideGraphTooltip();
   
   // 過去日付順にソート
   const history = [...pet.weightHistory].sort((a,b) => a.date.localeCompare(b.date));
@@ -1977,10 +1980,22 @@ function showGraphTooltip(x, y, dateStr, weight) {
   tooltip.classList.remove('hidden');
   tooltip.style.left = `${x + 10}px`;
   tooltip.style.top = `${y + 10}px`;
-  
-  // 3秒後に非表示
-  setTimeout(() => { tooltip.classList.add('hidden'); }, 3000);
+  // 自動では消さない。別の場所をタップするか別の点を選ぶまで表示し続ける
 }
+
+function hideGraphTooltip() {
+  const tooltip = document.getElementById('graph-tooltip');
+  if (tooltip) tooltip.classList.add('hidden');
+}
+
+// グラフの点以外をタップしたらツールチップを閉じる
+// （iOS は何も無い所のタップで click を document まで出さないので pointerup で見る。
+//   スクロール中は pointercancel になり pointerup が来ないので、スクロールでは閉じない）
+document.addEventListener('pointerup', (e) => {
+  const t = e.target;
+  if (t && t.closest && t.closest('#weight-svg circle')) return;
+  hideGraphTooltip();
+});
 
 async function addWeightRecord() {
   const dateStr = document.getElementById('weight-add-date').value;
