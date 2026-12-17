@@ -1957,7 +1957,10 @@ async function drawWeightGraph() {
     const dObj = new Date(pt.date);
     const dateLabel = `${dObj.getMonth() + 1}/${dObj.getDate()}`;
     
+    // 見える点は小さいので、指で押しやすいよう透明な大きめの当たり判定を重ねる
     elementsHtml += `
+      <circle cx="${pt.x}" cy="${pt.y}" r="16" fill="transparent" stroke="none"
+              onclick="showGraphTooltip(${pt.x}, ${pt.y}, '${pt.date}', ${pt.weight})" style="cursor:pointer;" />
       <circle cx="${pt.x}" cy="${pt.y}" r="4.5" fill="var(--white)" stroke="var(--accent)" stroke-width="2.5" 
               onclick="showGraphTooltip(${pt.x}, ${pt.y}, '${pt.date}', ${pt.weight})" style="cursor:pointer;" />
     `;
@@ -1978,8 +1981,17 @@ function showGraphTooltip(x, y, dateStr, weight) {
   
   tooltip.innerHTML = `${formatDate(dateStr)}<br><strong>${weight.toFixed(2)} kg</strong>`;
   tooltip.classList.remove('hidden');
-  tooltip.style.left = `${x + 10}px`;
-  tooltip.style.top = `${y + 10}px`;
+  // 端の点だと吹き出しがグラフの外にはみ出して切れるので、グラフの内側に収まるようずらす。
+  // 吹き出しは CSS で「中央揃え・点の上」に置いている（translate(-50%, -100%)・margin-top -6px）
+  const box = tooltip.parentElement;
+  const w = tooltip.offsetWidth, h = tooltip.offsetHeight;
+  const cw = box ? box.clientWidth : Infinity;
+  let left = x + 10;
+  left = Math.max(w / 2 + 4, Math.min(cw - w / 2 - 4, left));
+  let top = y + 10;
+  if (top - h - 6 < 2) top = y + 10 + h + 18;   // 上が切れるなら点の下に出す
+  tooltip.style.left = `${left}px`;
+  tooltip.style.top = `${top}px`;
   // 自動では消さない。別の場所をタップするか別の点を選ぶまで表示し続ける
 }
 
