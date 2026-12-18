@@ -1888,10 +1888,17 @@ async function drawWeightGraph() {
   if (!pet) return;
   
   ensurePetHospitalFields(pet);
-  
+
   const container = document.getElementById('weight-graph-container');
   const svg = document.getElementById('weight-svg');
   if (!container || !svg) return;
+
+  // 別の子を開いたら詳細表示から始める（切り替えた表示は覚えない）
+  if (_graphModePet !== currentPetId) {
+    _graphMode = 'detail';
+    _graphModePet = currentPetId;
+    _graphJumpIndex = null;
+  }
 
   // 描き直すと点の位置が変わるので、出ているツールチップは閉じる
   hideGraphTooltip();
@@ -1906,6 +1913,7 @@ async function drawWeightGraph() {
     const ov = document.getElementById('weight-overview');
     if (ov) ov.classList.add('hidden');
     _graphOverview = null;
+    setWeightModeToggle(false);
     svg.style.width = '100%';
     svg.removeAttribute('width');
     svg.removeAttribute('height');
@@ -1958,6 +1966,15 @@ async function drawWeightGraph() {
     gapSum = room;
   }
   const width = Math.round(gapSum + padX * 2);
+
+  // 詳細｜全体の切り替え。1画面に収まるときは切り替えるものがないので出さない
+  const needsScroll = width > viewW + 1;
+  if (!needsScroll) _graphMode = 'detail';
+  setWeightModeToggle(needsScroll);
+  if (_graphMode === 'full') {
+    drawWeightGraphFull(svg, scroller, yAxis, history, minY, maxY, viewW, height, chartY, chartH, padX, dayNum);
+    return;
+  }
 
   svg.style.width = `${width}px`;
   svg.setAttribute('width', width);
@@ -2050,13 +2067,138 @@ async function drawWeightGraph() {
 
   svg.innerHTML = ticksHtml + elementsHtml;
 
-  // 開いたときは最新の端を見せる
+  // 開いたときは最新の端を見せる。全体表示でタップして来たときは、その記録を真ん中に出して吹き出しも出す
+  _graphProgScroll = null;
+  const jump = _graphJumpIndex;
+  _graphJumpIndex = null;
   if (scroller) {
     setupWeightGraphScroll(scroller);
-    scroller.scrollLeft = scroller.scrollWidth;
+    scroller.scrollLeft = (jump !== null && points[jump]) ? points[jump].x - scroller.clientWidth / 2 : scroller.scrollWidth;
   }
   updateWeightYearLabel();
   drawWeightOverview(points, width, minY, maxY);
+  if (jump !== null && points[jump]) {
+    // この位置へ動かした知らせは後から届くので、それでは吹き出しを閉じないよう印を付けておく
+    _graphProgScroll = scroller ? scroller.scrollLeft : null;
+    selectGraphPoint(jump);
+    showGraphTooltip(points[jump].x, points[jump].y, points[jump].date, points[jump].weight);
+  }
+}
+
+// ---- 詳細｜全体の切り替え ----
+// 全体表示は全期間を1画面に収める。点を描くと重なって押し分けられないので線だけにし、
+// タップした日付のあたりを詳細表示で開く
+let _graphMode = 'detail';
+let _graphModePet = null;
+let _graphJumpIndex = null;
+let _graphFull = null;   // 全体表示のタップ位置から日付を出すための情報
+let _graphProgScroll = null;   // こちらで動かしたスクロール位置（その知らせでは吹き出しを閉じない）
+
+function setWeightGraphMode(mode) {
+  if (_graphMode === mode) return;
+  _graphMode = mode;
+  drawWeightGraph();
+}
+
+function setWeightModeToggle(show) {
+  const t = document.getElementById('weight-mode-toggle');
+  if (!t) return;
+  t.classList.toggle('hidden', !show);
+  t.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.mode === _graphMode));
+}
+
+function drawWeightGraphFull(svg, scroller, yAxis, history, minY, maxY, viewW, height, chartY, chartH, padX, dayNum) {
+  const width = Math.round(viewW);
+  svg.style.width = `${width}px`;
+  svg.setAttribute('width', width);
+  svg.setAttribute('height', height);
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+
+  let ticksHtml = '';
+  let axisHtml = '';
+  const tickCount = 4;
+  for (let i = 0; i <= tickCount; i++) {
+    const yVal = minY + (maxY - minY) * (i / tickCount);
+    const yPos = chartY + chartH - (chartH * (i / tickCount));
+    ticksHtml += `
+      <line x1="0" y1="${yPos}" x2="${width}" y2="${yPos}" stroke="rgba(44,36,24,0.06)" stroke-dasharray="2,2" />`;
+    axisHtml += `
+      <text x="34" y="${yPos + 4}" text-anchor="end" font-size="9" font-weight="700" fill="var(--text-light)">${yVal.toFixed(1)}</text>`;
+  }
+  if (yAxis) {
+    yAxis.setAttribute('viewBox', `0 0 40 ${height}`);
+    yAxis.innerHTML = axisHtml;
+  }
+
+  // 全体表示の横軸は日付どおり（長く空いた期間もそのまま見える）
+  const d0 = dayNum(history[0].date), d1 = dayNum(history[history.length - 1].date);
+  const span = Math.max(1, d1 - d0);
+  const innerW = width - padX * 2;
+  const xOfDay = n => padX + innerW * (n - d0) / span;
+  const pts = history.map(h => ({
+    x: xOfDay(dayNum(h.date)),
+    y: chartY + chartH - chartH * ((h.weight - minY) / (maxY - minY))
+  }));
+  let pathD = `M ${pts[0].x} ${pts[0].y}`;
+  for (let i = 1; i < pts.length; i++) pathD += ` L ${pts[i].x} ${pts[i].y}`;
+  const areaD = `${pathD} L ${pts[pts.length - 1].x} ${chartY + chartH} L ${pts[0].x} ${chartY + chartH} Z`;
+
+  let html = `
+    <defs>
+      <linearGradient id="graph-grad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.25" />
+        <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.0" />
+      </linearGradient>
+    </defs>
+    <path d="${areaD}" fill="url(#graph-grad)" />
+    <path d="${pathD}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />`;
+
+  // 年の境目に縦の薄い線と年。年が多くて詰まるときは、文字だけ間引く
+  const y0 = new Date(d0 * 86400000).getUTCFullYear(), y1 = new Date(d1 * 86400000).getUTCFullYear();
+  let lastLabelX = -Infinity;
+  for (let y = y0 + 1; y <= y1; y++) {
+    const bx = xOfDay(Date.UTC(y, 0, 1) / 86400000);
+    html += `
+      <line x1="${bx}" y1="${chartY - 4}" x2="${bx}" y2="${chartY + chartH + 4}" stroke="rgba(44,36,24,0.18)" stroke-width="1" />`;
+    if (bx - lastLabelX >= 36) {
+      html += `
+      <text x="${bx + 3}" y="${chartY - 6}" text-anchor="start" font-size="9" font-weight="800" fill="var(--text)">${y}年</text>`;
+      lastLabelX = bx;
+    }
+  }
+  // 下の日付：最初と最後の記録（年つき）
+  const fmt = d => { const [y, m, dd] = String(d).split('-').map(Number); return `${y}/${m}/${dd}`; };
+  const labelY = chartY + chartH + 15;
+  html += `
+      <text x="${pts[0].x}" y="${labelY}" text-anchor="start" font-size="9" font-weight="700" fill="var(--text-light)">${fmt(history[0].date)}</text>
+      <text x="${pts[pts.length - 1].x}" y="${labelY}" text-anchor="end" font-size="9" font-weight="700" fill="var(--text-light)">${fmt(history[history.length - 1].date)}</text>
+      <text x="${width / 2}" y="${chartY + chartH + 28}" text-anchor="middle" font-size="9" font-weight="700" fill="var(--text-light)">見たい所をタップすると詳細で開きます</text>
+      <rect x="0" y="0" width="${width}" height="${height}" fill="transparent" onclick="onWeightFullTap(event)" style="cursor:pointer;" />`;
+
+  svg.innerHTML = ticksHtml + html;
+  _graphPoints = [];
+  _graphSelected = -1;
+  _graphFull = { d0, span, padX, width, days: history.map(h => dayNum(h.date)) };
+  if (scroller) {
+    setupWeightGraphScroll(scroller);
+    scroller.scrollLeft = 0;
+  }
+  // 全体表示では本体が全期間を描くので、下の全体バーは出さない
+  const ov = document.getElementById('weight-overview');
+  if (ov) ov.classList.add('hidden');
+  _graphOverview = null;
+}
+
+function onWeightFullTap(e) {
+  const svg = document.getElementById('weight-svg');
+  if (!_graphFull || !svg) return;
+  const r = svg.getBoundingClientRect();
+  const x = (e.clientX - r.left) * (_graphFull.width / r.width);
+  const day = _graphFull.d0 + (x - _graphFull.padX) / (_graphFull.width - _graphFull.padX * 2) * _graphFull.span;
+  let best = 0;
+  _graphFull.days.forEach((d, i) => { if (Math.abs(d - day) < Math.abs(_graphFull.days[best] - day)) best = i; });
+  _graphJumpIndex = best;
+  setWeightGraphMode('detail');
 }
 
 // ---- 横スクロールと全体バー ----
@@ -2072,10 +2214,13 @@ function setupWeightGraphScroll(scroller) {
   if (scroller._wgReady) return;
   scroller._wgReady = true;
   scroller.addEventListener('scroll', () => {
-    _graphLastScroll = performance.now();
-    hideGraphTooltip();
     updateWeightOverviewWindow();
     updateWeightYearLabel();
+    // 全体表示から開いたときにこちらで動かした分は、指のスクロールではないので吹き出しを閉じない
+    if (_graphProgScroll !== null && Math.abs(scroller.scrollLeft - _graphProgScroll) < 1) return;
+    _graphProgScroll = null;
+    _graphLastScroll = performance.now();
+    hideGraphTooltip();
   }, { passive: true });
   // 慣性で流れている途中のタップは「止める」操作。点を押したことにしない
   scroller.addEventListener('pointerdown', () => {

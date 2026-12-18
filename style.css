@@ -499,6 +499,40 @@ a, button {
   padding: 10px;
   overflow: hidden;
 }
+/* 見出しの右端に「詳細｜全体」の切り替え */
+.weight-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.weight-mode-toggle {
+  display: flex;
+  flex-shrink: 0;
+  padding: 2px;
+  border-radius: 9px;
+  background: rgba(44,36,24,0.06);
+  letter-spacing: normal;
+}
+.weight-mode-toggle.hidden { display: none; }
+.weight-mode-toggle button {
+  border: none;
+  background: transparent;
+  color: var(--text-light);
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 700;
+  min-width: 48px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.weight-mode-toggle button.active {
+  background: var(--white);
+  color: var(--accent);
+  box-shadow: 0 1px 3px rgba(44,36,24,0.12);
+}
 /* 縦軸（kg）は左に固定し、グラフ本体だけ横にスクロールする */
 .weight-yaxis {
   position: absolute;

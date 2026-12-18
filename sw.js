@@ -1,4 +1,4 @@
-const CACHE_NAME = 'wannyan-v57';
+const CACHE_NAME = 'wannyan-v58';
 const ASSETS = [
   './',
   './index.html',

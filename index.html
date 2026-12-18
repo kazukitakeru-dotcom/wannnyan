@@ -391,7 +391,13 @@
         </div>
 
         <div class="detail-card">
-          <div class="detail-card-title"><svg class="ico"><use href="#i-scale"/></svg> 体重推移グラフ</div>
+          <div class="detail-card-title weight-title-row">
+            <span><svg class="ico"><use href="#i-scale"/></svg> 体重推移グラフ</span>
+            <div class="weight-mode-toggle hidden" id="weight-mode-toggle">
+              <button type="button" data-mode="detail" class="active" onclick="setWeightGraphMode('detail')">詳細</button>
+              <button type="button" data-mode="full" onclick="setWeightGraphMode('full')">全体</button>
+            </div>
+          </div>
           <div class="weight-graph-container" id="weight-graph-container">
             <svg id="weight-yaxis" class="weight-yaxis"></svg>
             <div class="weight-graph-scroll" id="weight-graph-scroll">
