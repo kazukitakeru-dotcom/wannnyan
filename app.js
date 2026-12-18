@@ -220,7 +220,7 @@ function applyTypeClass(type) {
     if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 8) {
       // スクロール可能な縦スクロール要素の中でないことを確認
       const target = e.target;
-      const scrollable = target.closest('.detail-content, .pet-list, .folder-content, .modal-box, .breed-list, .hospital-tab-content');
+      const scrollable = target.closest('.detail-content, .pet-list, .folder-content, .modal-box, .breed-list, .hospital-tab-content, .weight-graph-scroll, .weight-overview');
       // 縦スクロール要素の外の横スワイプ = ブラウザジェスチャーなのでキャンセル
       if (!scrollable) {
         e.preventDefault();
@@ -1900,6 +1900,16 @@ async function drawWeightGraph() {
   const history = [...pet.weightHistory].sort((a,b) => a.date.localeCompare(b.date));
   
   if (history.length < 2) {
+    // 前に開いた子のグラフ（縦軸・横幅・全体バー）を残さない
+    const yAxis = document.getElementById('weight-yaxis');
+    if (yAxis) yAxis.innerHTML = '';
+    const ov = document.getElementById('weight-overview');
+    if (ov) ov.classList.add('hidden');
+    _graphOverview = null;
+    svg.style.width = '100%';
+    svg.removeAttribute('width');
+    svg.removeAttribute('height');
+    svg.setAttribute('viewBox', '0 0 100 100');
     svg.innerHTML = `
       <text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" font-size="12" fill="var(--text-light)">
         グラフを表示するには2件以上の記録が必要です
@@ -1920,53 +1930,81 @@ async function drawWeightGraph() {
   const maxY = maxW + padding;
   
   // SVGの描画領域サイズ定義
-  const width = container.clientWidth - 20;
+  // 縦軸（kg）は左に固定した別のSVG、折れ線は横にスクロールする枠の中に描く
+  const scroller = document.getElementById('weight-graph-scroll');
+  const yAxis = document.getElementById('weight-yaxis');
+  const viewW = scroller ? scroller.clientWidth : container.clientWidth - 60;
   const height = 160;
-  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-  
-  const chartX = 40;
   const chartY = 15;
-  const chartW = width - chartX - 15;
   const chartH = height - chartY - 30;
-  
-  // 背景目盛り線と左側ラベル
+  const padX = 18;
+
+  // 点の間隔：日付が離れているほど広げるが、最低36px（指で1つずつ押せる幅）・最大120pxに収める。
+  // 日付どおりにすると近い日の点が重なり、1年空くと次の点まで何画面もスクロールが要るため
+  const dayNum = d => { const [y, m, dd] = String(d).split('-').map(Number); return Date.UTC(y, (m || 1) - 1, dd || 1) / 86400000; };
+  const GAP_MIN = 36, GAP_MAX = 120, PX_PER_DAY = 4;
+  const gaps = [];
+  for (let i = 1; i < history.length; i++) {
+    const days = dayNum(history[i].date) - dayNum(history[i - 1].date);
+    gaps.push(Math.max(GAP_MIN, Math.min(GAP_MAX, days * PX_PER_DAY)));
+  }
+  let gapSum = gaps.reduce((a, b) => a + b, 0);
+  // 点どうしを36px以上あけたまま1画面に収まるなら、横いっぱいに合わせる（スクロールしない）
+  const room = viewW - padX * 2;
+  const minGap = Math.min(...gaps);
+  if (gapSum < room || minGap * room / gapSum >= GAP_MIN) {
+    const k = room / gapSum;
+    for (let i = 0; i < gaps.length; i++) gaps[i] *= k;
+    gapSum = room;
+  }
+  const width = Math.round(gapSum + padX * 2);
+
+  svg.style.width = `${width}px`;
+  svg.setAttribute('width', width);
+  svg.setAttribute('height', height);
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+
+  // 背景目盛り線（スクロールする側）と左側ラベル（固定側）
   let ticksHtml = '';
+  let axisHtml = '';
   const tickCount = 4;
   for (let i = 0; i <= tickCount; i++) {
     const yVal = minY + (maxY - minY) * (i / tickCount);
     const yPos = chartY + chartH - (chartH * (i / tickCount));
     ticksHtml += `
-      <line x1="${chartX}" y1="${yPos}" x2="${chartX + chartW}" y2="${yPos}" stroke="rgba(44,36,24,0.06)" stroke-dasharray="2,2" />
-      <text x="${chartX - 6}" y="${yPos + 4}" text-anchor="end" font-size="9" font-weight="700" fill="var(--text-light)">${yVal.toFixed(1)}</text>
-    `;
+      <line x1="0" y1="${yPos}" x2="${width}" y2="${yPos}" stroke="rgba(44,36,24,0.06)" stroke-dasharray="2,2" />`;
+    axisHtml += `
+      <text x="34" y="${yPos + 4}" text-anchor="end" font-size="9" font-weight="700" fill="var(--text-light)">${yVal.toFixed(1)}</text>`;
   }
-  
+  if (yAxis) {
+    yAxis.setAttribute('viewBox', `0 0 40 ${height}`);
+    // 左下には、いま見えている範囲の年を出す（スクロールに合わせて変わる）
+    yAxis.innerHTML = axisHtml + `
+      <text id="weight-yaxis-year" x="34" y="${chartY + chartH + 27}" text-anchor="end" font-size="9" font-weight="800" fill="var(--text)"></text>`;
+  }
+
   // 各プロットポイントの座標マッピング
-  // 横軸は日付の間隔どおり（以前は記録の順番で等間隔に並べていたので、1年空いても隣と同じ幅だった）。
-  // 全部同じ日のときだけ順番で並べる
-  const dayNum = d => { const [y, m, dd] = String(d).split('-').map(Number); return Date.UTC(y, (m || 1) - 1, dd || 1) / 86400000; };
-  const d0 = dayNum(history[0].date), d1 = dayNum(history[history.length - 1].date);
-  const span = d1 - d0;
+  let xCursor = padX;
   const points = history.map((item, index) => {
-    const xRatio = span > 0 ? (dayNum(item.date) - d0) / span : index / (history.length - 1);
+    if (index > 0) xCursor += gaps[index - 1];
     const yRatio = (item.weight - minY) / (maxY - minY);
     return {
-      x: chartX + chartW * xRatio,
+      x: xCursor,
       y: chartY + chartH - chartH * yRatio,
       date: item.date,
       weight: item.weight
     };
   });
-  
+
   // 折れ線パス
   let pathD = `M ${points[0].x} ${points[0].y}`;
   for (let i = 1; i < points.length; i++) {
     pathD += ` L ${points[i].x} ${points[i].y}`;
   }
-  
+
   // エリアグラデーション用のパス
   const areaD = `${pathD} L ${points[points.length - 1].x} ${chartY + chartH} L ${points[0].x} ${chartY + chartH} Z`;
-  
+
   // 折れ線と点、下部日付テキスト
   let elementsHtml = `
     <defs>
@@ -1978,63 +2016,186 @@ async function drawWeightGraph() {
     <path d="${areaD}" fill="url(#graph-grad)" />
     <path d="${pathD}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
   `;
-  
-  // 下の日付（年つき）：左端・真ん中・右端。真ん中は記録の点ではなく期間のちょうど中間の日
-  const fmtDay = n => { const t = new Date(n * 86400000); return `${t.getUTCFullYear()}/${t.getUTCMonth() + 1}/${t.getUTCDate()}`; };
-  const labelY = chartY + chartH + 16;
-  const axisLabel = (x, text, anchor) => `
-        <text x="${x}" y="${labelY}" text-anchor="${anchor}" font-size="9" font-weight="700" fill="var(--text-light)">${text}</text>`;
-  elementsHtml += axisLabel(chartX, fmtDay(d0), 'start');
-  if (span > 0) {
-    if (span >= 2) elementsHtml += axisLabel(chartX + chartW / 2, fmtDay(d0 + Math.round(span / 2)), 'middle');
-    elementsHtml += axisLabel(chartX + chartW, fmtDay(d1), 'end');
-  }
+
+  // 下の日付：各点の下に「月/日」。年は左下に今見えている範囲の年を出し（固定側）、
+  // 年が変わる所には縦の薄い線と、線の上に新しい年を出す
+  const labelY = chartY + chartH + 15;
+  let prevYear = null;
+  points.forEach((pt, index) => {
+    const [y, m, d] = String(pt.date).split('-').map(Number);
+    elementsHtml += `
+      <text x="${pt.x}" y="${labelY}" text-anchor="middle" font-size="9" font-weight="700" fill="var(--text-light)">${m}/${d}</text>`;
+    if (prevYear !== null && y !== prevYear) {
+      const bx = (points[index - 1].x + pt.x) / 2;
+      elementsHtml += `
+      <line x1="${bx}" y1="${chartY - 4}" x2="${bx}" y2="${chartY + chartH + 4}" stroke="rgba(44,36,24,0.18)" stroke-width="1" />
+      <text x="${bx + 3}" y="${chartY - 6}" text-anchor="start" font-size="9" font-weight="800" fill="var(--text)">${y}年</text>`;
+    }
+    prevYear = y;
+  });
 
   // プロットポイント（タップでツールチップ表示）
   _graphPoints = points;
+  _graphSelected = -1;
   points.forEach((pt, index) => {
-    
-    // 見える点は小さいので、指で押しやすいよう透明な大きめの当たり判定を重ねる
+
+    // 見える点は小さいので、指で押しやすいよう透明な大きめの当たり判定を重ねる（点どうしは36px以上離れている）
     elementsHtml += `
       <circle cx="${pt.x}" cy="${pt.y}" r="16" fill="transparent" stroke="none"
               onclick="onGraphPointTap(${index})" style="cursor:pointer;" />
-      <circle cx="${pt.x}" cy="${pt.y}" r="4.5" fill="var(--white)" stroke="var(--accent)" stroke-width="2.5" 
+      <circle class="wg-dot" data-index="${index}" cx="${pt.x}" cy="${pt.y}" r="4.5" fill="var(--white)" stroke="var(--accent)" stroke-width="2.5"
               onclick="onGraphPointTap(${index})" style="cursor:pointer;" />
     `;
   });
-  
+
   svg.innerHTML = ticksHtml + elementsHtml;
+
+  // 開いたときは最新の端を見せる
+  if (scroller) {
+    setupWeightGraphScroll(scroller);
+    scroller.scrollLeft = scroller.scrollWidth;
+  }
+  updateWeightYearLabel();
+  drawWeightOverview(points, width, minY, maxY);
 }
 
-// 横軸を日付どおりにしたので、近い日の点は重なって1つずつは押せない。
-// 押した点の近く（左右12px以内）にある記録もまとめて吹き出しに出す（新しい順に最大4件）
+// ---- 横スクロールと全体バー ----
+// 本体は標準の横スクロール（慣性つき）。下の全体バーは全期間の縮図で、
+// 枠をつかんで動かすか、バーをタップした位置へ本体を一気に動かせる
 let _graphPoints = [];
+let _graphSelected = -1;
+let _graphLastScroll = 0;
+let _graphTapBlocked = false;
+let _graphOverview = null;   // { width: 本体の幅, svgH: 本体の高さ }
+
+function setupWeightGraphScroll(scroller) {
+  if (scroller._wgReady) return;
+  scroller._wgReady = true;
+  scroller.addEventListener('scroll', () => {
+    _graphLastScroll = performance.now();
+    hideGraphTooltip();
+    updateWeightOverviewWindow();
+    updateWeightYearLabel();
+  }, { passive: true });
+  // 慣性で流れている途中のタップは「止める」操作。点を押したことにしない
+  scroller.addEventListener('pointerdown', () => {
+    _graphTapBlocked = performance.now() - _graphLastScroll < 120;
+  });
+
+  const ov = document.getElementById('weight-overview');
+  if (!ov) return;
+  let dragOffset = null;   // 枠の左端からの指の位置（全体バー上のpx）
+  const winRect = () => {
+    const w = document.getElementById('weight-overview-window');
+    return { left: parseFloat(w.style.left) || 0, width: parseFloat(w.style.width) || 0 };
+  };
+  const moveTo = (clientX) => {
+    if (!_graphOverview) return;
+    const r = ov.getBoundingClientRect();
+    const winLeft = clientX - r.left - dragOffset;
+    scroller.scrollLeft = winLeft / r.width * _graphOverview.width;
+    updateWeightOverviewWindow();
+  };
+  ov.addEventListener('pointerdown', (e) => {
+    if (!_graphOverview) return;
+    const r = ov.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    const win = winRect();
+    // 枠の中をつかんだらその位置を保ったまま動かす。外をタップしたら枠の真ん中をそこへ合わせる
+    dragOffset = (x >= win.left && x <= win.left + win.width) ? x - win.left : win.width / 2;
+    try { ov.setPointerCapture(e.pointerId); } catch (_) {}
+    moveTo(e.clientX);
+    e.preventDefault();
+  });
+  ov.addEventListener('pointermove', (e) => {
+    if (dragOffset === null) return;
+    moveTo(e.clientX);
+  });
+  const end = () => { dragOffset = null; };
+  ov.addEventListener('pointerup', end);
+  ov.addEventListener('pointercancel', end);
+}
+
+function drawWeightOverview(points, width, minY, maxY) {
+  const ov = document.getElementById('weight-overview');
+  const svg = document.getElementById('weight-overview-svg');
+  const scroller = document.getElementById('weight-graph-scroll');
+  if (!ov || !svg || !scroller) return;
+  // 全部が1画面に収まるならバーは要らない
+  if (width <= scroller.clientWidth + 1) {
+    ov.classList.add('hidden');
+    _graphOverview = null;
+    return;
+  }
+  ov.classList.remove('hidden');
+  const W = ov.clientWidth, H = ov.clientHeight;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const sx = x => x / width * W;
+  const sy = w => H - 5 - (H - 10) * ((w - minY) / (maxY - minY));
+  let d = '';
+  points.forEach((p, i) => { d += `${i ? ' L' : 'M'} ${sx(p.x).toFixed(1)} ${sy(p.weight).toFixed(1)}`; });
+  svg.innerHTML = `<path d="${d}" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-linejoin="round" opacity="0.7" />`;
+  _graphOverview = { width };
+  updateWeightOverviewWindow();
+}
+
+function updateWeightOverviewWindow() {
+  const ov = document.getElementById('weight-overview');
+  const win = document.getElementById('weight-overview-window');
+  const scroller = document.getElementById('weight-graph-scroll');
+  if (!_graphOverview || !ov || !win || !scroller) return;
+  const W = ov.clientWidth;
+  const total = scroller.scrollWidth || _graphOverview.width;
+  const w = Math.max(16, scroller.clientWidth / total * W);
+  const left = Math.min(W - w, scroller.scrollLeft / total * W);
+  win.style.width = `${w}px`;
+  win.style.left = `${Math.max(0, left)}px`;
+}
+
+function updateWeightYearLabel() {
+  const el = document.getElementById('weight-yaxis-year');
+  const scroller = document.getElementById('weight-graph-scroll');
+  if (!el || !scroller || !_graphPoints.length) return;
+  const pt = _graphPoints.find(p => p.x >= scroller.scrollLeft) || _graphPoints[_graphPoints.length - 1];
+  const y = String(pt.date).slice(0, 4) + '年';
+  if (el.textContent !== y) el.textContent = y;
+}
+
+// 吹き出しには押した1件だけを出し、押した点を大きく塗って目立たせる
 function onGraphPointTap(index) {
+  if (_graphTapBlocked) { _graphTapBlocked = false; return; }
   const pt = _graphPoints[index];
   if (!pt) return;
-  const near = _graphPoints.filter(p => Math.abs(p.x - pt.x) <= 12)
-    .sort((a, b) => b.date.localeCompare(a.date));
-  showGraphTooltip(pt.x, pt.y, pt.date, pt.weight, near.length > 1 ? near : null);
+  selectGraphPoint(index);
+  showGraphTooltip(pt.x, pt.y, pt.date, pt.weight);
 }
 
-function showGraphTooltip(x, y, dateStr, weight, group = null) {
+function selectGraphPoint(index) {
+  const svg = document.getElementById('weight-svg');
+  if (!svg) return;
+  svg.querySelectorAll('.wg-dot').forEach(c => {
+    const on = Number(c.dataset.index) === index;
+    c.setAttribute('r', on ? '7' : '4.5');
+    c.setAttribute('fill', on ? 'var(--accent)' : 'var(--white)');
+  });
+  _graphSelected = index;
+}
+
+function showGraphTooltip(x, y, dateStr, weight) {
   const tooltip = document.getElementById('graph-tooltip');
   if (!tooltip) return;
-  
-  if (group) {
-    const shown = group.slice(0, 4);
-    tooltip.innerHTML = shown.map(p => `${formatDate(p.date)}　<strong>${p.weight.toFixed(2)} kg</strong>`).join('<br>') +
-      (group.length > shown.length ? `<br>ほか${group.length - shown.length}件` : '');
-  } else {
-    tooltip.innerHTML = `${formatDate(dateStr)}<br><strong>${weight.toFixed(2)} kg</strong>`;
-  }
+
+  tooltip.innerHTML = `${formatDate(dateStr)}<br><strong>${weight.toFixed(2)} kg</strong>`;
   tooltip.classList.remove('hidden');
+  // 点の座標はスクロールする枠の中のもの。吹き出しは外側の枠に置くので、見えている位置に直す
+  const scroller = document.getElementById('weight-graph-scroll');
+  if (scroller) x = scroller.offsetLeft + x - scroller.scrollLeft;
   // 端の点だと吹き出しがグラフの外にはみ出して切れるので、グラフの内側に収まるようずらす。
   // 吹き出しは CSS で「中央揃え・点の上」に置いている（translate(-50%, -100%)・margin-top -6px）
   const box = tooltip.parentElement;
   const w = tooltip.offsetWidth, h = tooltip.offsetHeight;
   const cw = box ? box.clientWidth : Infinity;
-  let left = x + 10;
+  let left = x;
   left = Math.max(w / 2 + 4, Math.min(cw - w / 2 - 4, left));
   let top = y + 10;
   if (top - h - 6 < 2) top = y + 10 + h + 18;   // 上が切れるなら点の下に出す
@@ -2046,6 +2207,7 @@ function showGraphTooltip(x, y, dateStr, weight, group = null) {
 function hideGraphTooltip() {
   const tooltip = document.getElementById('graph-tooltip');
   if (tooltip) tooltip.classList.add('hidden');
+  if (_graphSelected !== -1) selectGraphPoint(-1);
 }
 
 // グラフの点以外をタップしたらツールチップを閉じる

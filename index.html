@@ -393,9 +393,16 @@
         <div class="detail-card">
           <div class="detail-card-title"><svg class="ico"><use href="#i-scale"/></svg> 体重推移グラフ</div>
           <div class="weight-graph-container" id="weight-graph-container">
-            <svg id="weight-svg" class="weight-svg-element" viewBox="0 0 100 100" preserveAspectRatio="none">
-              </svg>
+            <svg id="weight-yaxis" class="weight-yaxis"></svg>
+            <div class="weight-graph-scroll" id="weight-graph-scroll">
+              <svg id="weight-svg" class="weight-svg-element" viewBox="0 0 100 100" preserveAspectRatio="none">
+                </svg>
+            </div>
             <div id="graph-tooltip" class="graph-tooltip hidden"></div>
+          </div>
+          <div class="weight-overview hidden" id="weight-overview">
+            <svg id="weight-overview-svg" class="weight-overview-svg" preserveAspectRatio="none"></svg>
+            <div class="weight-overview-window" id="weight-overview-window"></div>
           </div>
           
           <div class="weight-add-inline">
